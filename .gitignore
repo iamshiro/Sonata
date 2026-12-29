@@ -1,0 +1,17 @@
+.deps/
+desktop/build/
+desktop/target/
+dist/
+*.log
+*.pdb
+*.exe
+*.dll
+*.bak
+*.previous
+*.tmp
+*.json
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

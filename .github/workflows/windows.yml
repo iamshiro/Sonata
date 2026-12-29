@@ -1,0 +1,120 @@
+name: Windows x64
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Create a draft release for this version on main
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: juce-framework/JUCE
+          ref: 8.0.6
+          path: .deps/JUCE-8.0.6
+          persist-credentials: false
+      - name: Set Windows version for a release tag
+        if: github.ref_type == 'tag'
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$') {
+            throw 'Expected a stable tag such as v1.0.0'
+          }
+          "SONATA_VERSION=$($env:GITHUB_REF_NAME.Substring(1))" >> $env:GITHUB_ENV
+      - name: Build Sonata
+        run: .\desktop\build.cmd
+      - name: Test release selection, scheduling and SHA-256
+        working-directory: desktop
+        run: |
+          .\build.cmd updates
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\build\SonataUpdateTests.exe
+      - name: Run tests
+        working-directory: desktop
+        run: |
+          cargo test --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --release --locked preview_fixtures -- --ignored
+      - name: Verify UI
+        working-directory: desktop
+        run: |
+          .\build.cmd preview
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\build\SonataPreview.exe
+      - name: Package installer
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer/Sonata.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = (Get-Item desktop/build/Sonata.exe).VersionInfo.ProductVersion
+          if ($env:SONATA_VERSION -and $env:SONATA_VERSION -ne $version) { throw 'Wrong application version' }
+          $installer = Get-Item "dist/Sonata-Setup-$version-x64.exe" -ErrorAction Stop
+          # Inno Setup pads the ProductVersion string with trailing spaces.
+          $actual = $installer.VersionInfo.ProductVersion.Trim()
+          if ($actual -ne $version) { throw "Installer version '$actual' differs from Sonata '$version'" }
+          Get-ChildItem dist/*.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)" | Set-Content "$($_.FullName).sha256" -Encoding ascii
+          }
+      - name: Check silent installation and removal on the hosted runner
+        run: |
+          $setup = (Get-ChildItem dist/*.exe -File -ErrorAction Stop).FullName
+          $dest = Join-Path $env:RUNNER_TEMP 'Sonata install test'
+          $argsList = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS')
+          $process = Start-Process -FilePath $setup -ArgumentList ($argsList + ('/DIR="' + $dest + '"')) -WindowStyle Hidden -PassThru -Wait
+          if ($process.ExitCode) { throw "Setup failed ($($process.ExitCode))" }
+          $exe = Join-Path $dest 'Sonata.exe'
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash desktop/build/Sonata.exe).Hash) { throw 'Installed binary differs' }
+          foreach ($file in 'tray.png','LICENSE.txt','THIRD_PARTY_NOTICES.md') {
+            if (!(Test-Path (Join-Path $dest $file))) { throw "Missing $file" }
+          }
+          $uninstaller = Join-Path $dest 'unins000.exe'
+          $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -PassThru -Wait
+          if ($process.ExitCode -or (Test-Path $exe)) { throw 'Uninstall failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sonata-Setup-x64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: >-
+      github.repository == 'iamshiro/Sonata' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.draft && github.ref == 'refs/heads/main'))
+    needs: build
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Sonata-Setup-x64
+          path: dist
+      - name: Publish stable tag or prepare manual draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-ChildItem 'dist/Sonata-Setup-*-x64.exe' -File
+          if ($setup.Count -ne 1 -or $setup.Name -notmatch '^Sonata-Setup-(\d+\.\d+\.\d+)-x64\.exe$') { throw 'Unexpected installer name' }
+          $tag = "v$($Matches[1])"
+          $check = "$($setup.FullName).sha256"
+          if (!(Get-Content $check -Raw).StartsWith((Get-FileHash $setup.FullName).Hash.ToLowerInvariant())) { throw 'Checksum mismatch' }
+          $options = @('--repo', $env:GITHUB_REPOSITORY, '--title', "Sonata Studio Mixer $tag", '--generate-notes')
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            if ($tag -cne $env:GITHUB_REF_NAME) { throw 'Tag and installer version differ' }
+            $options += '--verify-tag'
+          } else {
+            $options += @('--draft', '--target', $env:GITHUB_SHA)
+          }
+          gh release create $tag $setup.FullName $check @options

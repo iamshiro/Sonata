@@ -1,0 +1,26 @@
+#include "SonataVersion.h"
+1 ICON "../assets/sona.ico"
+
+1 VERSIONINFO
+FILEVERSION SONATA_VERSION_RC
+PRODUCTVERSION SONATA_VERSION_RC
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Sonata Studio Mixer"
+            VALUE "FileVersion", SONATA_VERSION
+            VALUE "InternalName", "Sonata"
+            VALUE "OriginalFilename", "Sonata.exe"
+            VALUE "ProductName", "Sonata"
+            VALUE "ProductVersion", SONATA_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
